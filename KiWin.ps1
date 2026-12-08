@@ -39,8 +39,8 @@ $winutilConfig = Join-Path $work 'winutil-config.json'
 
 # shortcut: tested releases pinned by hand, bump version and hash when upstream fixes something we need (-Latest skips the pin).
 $pinned = @{
-    WinUtil            = '26.10.28'
-    WinUtilSha256      = 'D0444CB266953D927E5CEE71455F4F1A6DA2D5B3CFD7E440DCEB4E6B1CBF4F7F'
+    WinUtil            = '26.11.13'
+    WinUtilSha256      = 'E9D05A59D564B4FBB61FCFA1A594504A0F81E8D27C787119E72A99B57DDBE66D'
     Win11Debloat       = '2026.10.30'
     Win11DebloatSha256 = '6830BF501D2740C3317133AC0ECDC2A3AB80ED7F6C83E7F0F20DC66AFBF758A7'
 }
