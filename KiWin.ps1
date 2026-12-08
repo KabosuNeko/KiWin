@@ -64,9 +64,8 @@ $browserPackages = @{
 # Only what Win11Debloat does not already cover, so each change has one owner.
 $winutilTweaks = @(
     'WPFTweaksActivity', 'WPFTweaksConsumerFeatures', 'WPFTweaksDisableBGapps',
-    'WPFTweaksTelemetry', 'WPFTweaksWPBT', 'WPFTweaksServices',
-    'WPFTweaksRemoveOneDrive', 'WPFTweaksRemoveHomeAndGallery', 'WPFTweaksWindowsAI',
-    'WPFTweaksReservedStorage'
+    'WPFTweaksTelemetry', 'WPFTweaksWPBT',
+    'WPFTweaksRemoveOneDrive', 'WPFTweaksRemoveHomeAndGallery', 'WPFTweaksWindowsAI'
 )
 
 $debloatArgs = @(
@@ -248,6 +247,26 @@ function Test-OneDriveInUse {
     return $false
 }
 
+# Friendly names of the apps Win11Debloat's -RemoveApps and -RemoveGamingApps will remove.
+# Matches names the way Win11Debloat does; without an installed list it returns every default.
+function Get-AppsToRemove([string]$DebloatDir, [string[]]$Installed) {
+    $apps = (Get-Content -LiteralPath "$DebloatDir\Config\Apps.json" -Raw -Encoding UTF8 | ConvertFrom-Json).Apps
+    $names = Get-Content -LiteralPath "$DebloatDir\Config\Languages\en-US\Apps.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    # Copilot is listed there only by its Store ID.
+    $ids = @($apps | Where-Object { $_.SelectedByDefault } | ForEach-Object { $_.AppId }) +
+        'Microsoft.Copilot', 'Microsoft.GamingApp', 'Microsoft.XboxGameOverlay', 'Microsoft.XboxGamingOverlay'
+    $ids | Where-Object { $id = $_; -not $Installed -or ($Installed -like "*$id*") } |
+        ForEach-Object { if ($names.$_.FriendlyName) { $names.$_.FriendlyName } else { $_ } } | Sort-Object -Unique
+}
+
+# True when the desktop belongs to another account, as after entering someone else's password at UAC.
+function Test-OtherUsersDesktop([string]$Sid) {
+    $session = (Get-Process -Id $PID).SessionId
+    $owners = @(Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe' AND SessionId = $session" |
+        ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid } | Where-Object { $_ })
+    return ($owners.Count -gt 0 -and $owners -notcontains $Sid)
+}
+
 if (-not $DryRun -and -not (Test-Admin)) {
     $forward = @()
     if ($Browser -ne 'None') { $forward += "-Browser $Browser" }
@@ -264,6 +283,11 @@ if (-not $DryRun -and -not (Test-Admin)) {
         Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -Command `"$iex`""
     }
     return
+}
+
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (Test-OtherUsersDesktop $me.User.Value) {
+    throw "KiWin is running as $($me.Name), but another account is signed in to this desktop, so per-user settings would go to the wrong account. Sign in with an administrator account and run KiWin there."
 }
 
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -362,6 +386,15 @@ Write-Host "WinUtil $($paths.WinUtilVersion): $($paths.WinUtil)"
 Write-Host "Win11Debloat $($paths.Win11DebloatVersion): $($paths.Win11Debloat)"
 Write-Host 'Steps:'
 $steps | ForEach-Object { Write-Host "  - $_" }
+if ($doDebloat) {
+    # Appx cmdlets can be unavailable in PowerShell 7; then the full default list is shown.
+    $installed = try { (Get-AppxPackage -AllUsers:(Test-Admin)).Name } catch { $null }
+    $apps = @(Get-AppsToRemove (Split-Path $paths.Win11Debloat -Parent) $installed)
+    if ($apps.Count -gt 0) {
+        Write-Host "Apps that will be removed, with the data they keep on this PC ($($apps.Count)):"
+        Write-Host "  $($apps -join ', ')"
+    }
+}
 $notes | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
 
 if ($steps.Count -eq 0) {
@@ -394,6 +427,7 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $logFile = Join-Path $logDir ('KiWin-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 Start-Transcript -Path $logFile | Out-Null
 $failed = $false
+$winutilFailed = $false
 try {
     if ($doRestore) {
         Write-Host '==> System Restore point'
@@ -434,7 +468,14 @@ try {
 
     if ($doWinUtil) {
         Write-Host '==> WinUtil tweaks'
-        $null = Invoke-ChildScript $paths.WinUtil @('-Config', $winutilConfig) -TimeoutMinutes 25
+        # WinUtil exits with 1 when any single tweak fails; the other steps do not depend on it.
+        try {
+            $null = Invoke-ChildScript $paths.WinUtil @('-Config', $winutilConfig) -TimeoutMinutes 25
+        }
+        catch {
+            Write-Warning "Some WinUtil tweaks were not applied: $($_.Exception.Message). Continuing."
+            $winutilFailed = $true
+        }
     }
 
     # Before Win11Debloat, whose -PreventUpdateAutoReboot WinUtil's function would otherwise remove.
@@ -483,4 +524,5 @@ if ($failed) {
 }
 
 Write-Host ''
+if ($winutilFailed) { Write-Warning 'Some WinUtil tweaks were not applied; WinUtil''s messages above say which.' }
 Write-Host 'Done. Sign out or restart to finish applying the changes.' -ForegroundColor Green

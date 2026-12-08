@@ -37,6 +37,19 @@ $null = Invoke-ChildScript $out
 Assert (Test-Path -LiteralPath $marker) 'generated script runs the function, with Write-WinUtilLog stubbed'
 Set-Content -LiteralPath $fake -Value 'function Other { }'
 Assert (-not (New-WinUtilUpdatesScript $fake $out)) 'a WinUtil without the function is reported'
+
+. ([scriptblock]::Create((Import-Part 'KiWin.ps1' 'Get-AppsToRemove', 'Test-OtherUsersDesktop') -join "`n"))
+New-Item -ItemType Directory -Force -Path "$tmp\Config\Languages\en-US" | Out-Null
+Set-Content -LiteralPath "$tmp\Config\Apps.json" -Value '{"Apps":[{"AppId":"A.Notes","SelectedByDefault":true},{"AppId":["B.Old","B.New"],"SelectedByDefault":true},{"AppId":"C.Keep","SelectedByDefault":false}]}'
+Set-Content -LiteralPath "$tmp\Config\Languages\en-US\Apps.json" -Value '{"A.Notes":{"FriendlyName":"Notes"}}'
+Assert (((Get-AppsToRemove $tmp @('A.Notes', 'B.New', 'C.Keep', 'D.Other')) -join ',') -eq 'B.New,Notes') 'only installed default apps are listed, with friendly names'
+Assert (@(Get-AppsToRemove $tmp @('C.Keep')).Count -eq 0) 'nothing is listed when no default app is installed'
+Assert ((Get-AppsToRemove $tmp $null) -contains 'Notes') 'without an installed list every default is shown'
+
+Assert (-not (Test-OtherUsersDesktop ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))) 'own desktop is accepted'
+if (Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq (Get-Process -Id $PID).SessionId) {
+    Assert (Test-OtherUsersDesktop 'S-1-5-21-0-0-0-1') 'another account''s desktop is detected'
+}
 Remove-Item -LiteralPath $tmp -Recurse -Force
 
 Write-Host 'All checks passed.'
